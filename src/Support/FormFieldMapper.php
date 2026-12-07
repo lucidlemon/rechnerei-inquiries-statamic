@@ -25,7 +25,8 @@ class FormFieldMapper
             $labels[$handle] = (string) $field->display();
         }
 
-        $name = self::firstMatch($data, $types, $labels, [], '/^(name|full[_ ]?name|your[_ ]?name|vollst[äa]ndiger[_ ]?name|vorname[_ ]?(und|&)[_ ]?nachname)$/i');
+        $name = self::firstMatch($data, $types, $labels, [], '/^(name|full[_ ]?name|your[_ ]?name|vollst[äa]ndiger[_ ]?name|vorname[_ ]?(und|&)[_ ]?nachname)$/i')
+            ?? self::nameFromLabels($data, $labels);
         $email = self::firstMatch($data, $types, $labels, ['email'], '/e-?mail/i');
         $phone = self::firstMatch($data, $types, $labels, [], '/\b(phone|telefon|mobil(?:nummer)?|handy|tel)\b/i');
         $message = self::firstMatch($data, $types, $labels, ['textarea'], '/message|nachricht|anfrage|comment|kommentar|notiz/i');
@@ -77,6 +78,40 @@ class FormFieldMapper
         }
 
         return null;
+    }
+
+    /**
+     * Fallback for freely worded name labels ("Eure Namen", "Name des
+     * Brautpaars", ...) and separate first/last name fields, which are joined.
+     *
+     * @param array<string, mixed> $data
+     * @param array<string, string> $labels
+     */
+    protected static function nameFromLabels(array $data, array $labels): ?string
+    {
+        $found = [];
+
+        foreach ($data as $handle => $value) {
+            $value = self::stringify($value);
+            if ($value === null || $value === '') {
+                continue;
+            }
+
+            $kind = Extractor::nameLabelKind($labels[$handle] ?? '')
+                ?? Extractor::nameLabelKind(str_replace(['_', '-'], ' ', (string) $handle));
+
+            if ($kind !== null) {
+                $found[$kind] ??= $value;
+            }
+        }
+
+        if (isset($found['full'])) {
+            return $found['full'];
+        }
+
+        $joined = trim(($found['first'] ?? '') . ' ' . ($found['last'] ?? ''));
+
+        return $joined !== '' ? $joined : null;
     }
 
     protected static function isEmpty(mixed $value): bool

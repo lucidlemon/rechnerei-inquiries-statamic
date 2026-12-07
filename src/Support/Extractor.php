@@ -122,17 +122,121 @@ class Extractor
         return null;
     }
 
+    /**
+     * Finds the customer's name in "Label: value" style text. Handles labels
+     * worded freely ("Eure Namen", "Dein Name", "Name des Brautpaars",
+     * "Vor- und Nachname", ...), values on the same line as the label or on
+     * the next non-empty line (Statamic's default form email puts them on
+     * separate lines), and separate first/last name fields, which are joined.
+     */
     public static function extractName(string $text): ?string
     {
-        if (preg_match('/^\s*(?:Ihr\s+Name|Full\s*name|Name|Vorname\s*(?:und|&)\s*Nachname)\s*[:\-]\s*(.+)$/mi', $text, $m)) {
-            $name = trim($m[1]);
-            $name = preg_replace('/\s{2,}/', ' ', $name);
-            if ($name !== '' && strlen($name) <= 255) {
-                return $name;
+        $lines = preg_split('/\r\n|\r|\n/', $text) ?: [];
+        $full = null;
+        $first = null;
+        $last = null;
+
+        foreach ($lines as $i => $line) {
+            if (!preg_match('/^\s*([^:\n]{1,60}?)\s*(?::|\s-\s)\s*(.*)$/u', $line, $m)) {
+                continue;
+            }
+
+            $kind = self::nameLabelKind($m[1]);
+            if ($kind === null) {
+                continue;
+            }
+
+            $value = trim($m[2]);
+            if ($value === '') {
+                $value = self::nextValueLine($lines, $i);
+            }
+
+            $value = self::cleanName($value);
+            if ($value === null) {
+                continue;
+            }
+
+            if ($kind === 'full') {
+                $full ??= $value;
+            } elseif ($kind === 'first') {
+                $first ??= $value;
+            } else {
+                $last ??= $value;
             }
         }
 
-        return null;
+        if ($full !== null) {
+            return $full;
+        }
+
+        $joined = trim(($first ?? '') . ' ' . ($last ?? ''));
+
+        return $joined !== '' ? $joined : null;
+    }
+
+    /**
+     * Whether a form label refers to a person's name: "full" for labels
+     * like "Name", "Eure Namen", "Vor- und Nachname"; "first"/"last" for
+     * separate first/last name fields; null for anything else, including
+     * names of things rather than people ("Firmenname", "Name der Location").
+     */
+    public static function nameLabelKind(string $label): ?string
+    {
+        $label = mb_strtolower(trim($label));
+
+        if (!preg_match('/\b(?:vor|nach|ruf|familien)?namen?\b|\bnames?\b|\bsurname\b/u', $label)) {
+            return null;
+        }
+
+        if (preg_match('/firma|firmen|company|unternehmen|business|organi[sz]ation|location|venue|lokal|hotel|\bort\b|benutzer|user|login|datei|file|event|veranstaltung|projekt|project|hund|haustier|\bpet\b|stra[ßs]e|street|bank/u', $label)) {
+            return null;
+        }
+
+        if (preg_match('/^(?:dein|ihr|your)?\s*(?:vorname|rufname|first\s*name|given\s*name)$/u', $label)) {
+            return 'first';
+        }
+
+        if (preg_match('/^(?:dein|ihr|your)?\s*(?:nachname|familienname|last\s*name|surname|family\s*name)$/u', $label)) {
+            return 'last';
+        }
+
+        return 'full';
+    }
+
+    /**
+     * Returns the next non-empty line after $index, unless that line is
+     * itself the next "Label:" (meaning the field was left empty).
+     *
+     * @param string[] $lines
+     */
+    protected static function nextValueLine(array $lines, int $index): string
+    {
+        for ($j = $index + 1, $n = count($lines); $j < $n; $j++) {
+            $candidate = trim($lines[$j]);
+            if ($candidate === '') {
+                continue;
+            }
+
+            return preg_match('/^[^:]{1,60}:$/u', $candidate) ? '' : $candidate;
+        }
+
+        return '';
+    }
+
+    protected static function cleanName(string $value): ?string
+    {
+        $value = trim((string) preg_replace('/\s+/u', ' ', $value), " \t,;-");
+
+        if ($value === '' || mb_strlen($value) > 255) {
+            return null;
+        }
+
+        // An email address, URL or phone number is not a name.
+        if (str_contains($value, '@') || preg_match('#https?://#i', $value) || !preg_match('/\p{L}/u', $value)) {
+            return null;
+        }
+
+        return $value;
     }
 
     /**
